@@ -1,0 +1,132 @@
+; Soyuz-Neon, VM2 with EIS. Based on UPKR unpack.mac and unpack_fast.mac, Manwe/SandS
+; (c) October 2026, Unlicense, github.com/Manwe-SandS/UPKR
+; Call UNPACK with a valid stack. All general registers are clobbered.
+; R0 = state, R1 = reverse input, R2 = 16-bit stream with sentinel.
+; R3 = address of a byte probability. PROBS must be a multiple of 400
+; so ROLB steps through the literal tree without changing the high byte.
+; OUTEND is one past the output buffer. See README.md for memory layout.
+; PKEND points just past the packed bytes. Workspace is in RAM.
+	.if ndf work
+work	= 130000
+	.endc
+	.globl	pkend
+last	= work
+probs	= work+2000
+newctx	= probs+400
+offctx	= probs+401
+lenctx	= probs+501
+upzero	= work+1000
+upone	= work+1400
+
+; DECODE takes optional destinations for one or zero. Without destinations
+; it returns C = bit. R4 must be zero on entry. With p = probability and
+; state = 256*h+l, bit 0 (l >= p) leaves state - (h+1)*p, no borrow.
+; Bit 1 leaves l + h*p. Both products fit in 16 bits, so the high half
+; R4 is again zero, including if bit 15 of the result in R5 is set.
+	.macro	decode	hit,miss,?fill,?ready,?norm,?one,?fin
+	tst	r0
+	bmi	norm
+fill:	asl	r2
+	bne	ready
+	mov	-(r1),r2
+	rol	r2
+ready:	rol	r0
+	bpl	fill
+norm:	bisb	(r3),r4
+	mov	r0,r5
+	clrb	r5
+	swab	r5
+	cmpb	r0,r4
+	blo	one
+	movb	upzero(r4),(r3)
+	inc	r5
+	mul	r5,r4
+	sub	r5,r0
+	.if nb miss
+	br	miss
+	.iff
+	br	fin
+	.endc
+one:	movb	upone(r4),(r3)
+	bic	#177400,r0
+	mul	r5,r4
+	add	r5,r0
+	.if nb hit
+	br	hit
+	.iff
+	.if b miss
+	sec
+	.endc
+	.endc
+fin:
+	.endm
+
+; Zero transition p -> p - ((p+8) >> 4), one by reflection at 256-p.
+; Build both byte tables in RAM. Probabilities stay strictly in 1..255.
+unpack::mov	#upzero+400,r2
+	mov	#upone+1,r3
+	mov	#377,r1
+5$:	mov	r1,r0
+	add	#10,r0
+	ash	#-4,r0
+	neg	r0
+	add	r1,r0
+	movb	r0,-(r2)
+	neg	r0
+	movb	r0,(r3)+
+	sob	r1,5$
+	mov	#outend,-(sp)	; downward output pointer
+	clr	r4
+	mov	#100200,r2
+	mov	#probs,r1
+	mov	#193.,r0	; 385 contexts + one unused byte
+10$:	mov	r2,(r1)+
+	sob	r0,10$
+	mov	#pkend,r1
+	mov	#100000,r2
+next:	mov	#probs,r3
+	decode	lit
+	mov	#newctx,r3
+	decode	length
+newoff:	mov	#offctx,r3
+	call	getnum
+	dec	r5
+	beq	done
+	mov	r5,@#last
+length:	mov	#lenctx,r3
+	call	getnum
+	mov	(sp),r3
+	mov	r3,r4
+	add	@#last,r4
+10$:	movb	-(r4),-(r3)
+	sob	r5,10$
+	mov	r3,(sp)
+	mov	#probs,r3
+	clr	r4
+	decode	,newoff
+lit:	inc	r3		; marker exits via C on the eighth ROLB
+20$:	decode
+	rolb	r3
+	bcc	20$
+	mov	(sp),r5
+	movb	r3,-(r5)
+	mov	r5,(sp)
+	jmp	next
+done:	tst	(sp)+
+	return
+
+; Interleaved Elias gamma, marker in bit 15, restore implicit top bit.
+getnum:	mov	#100000,-(sp)
+10$:	decode	20$
+	inc	r3
+	decode
+	ror	(sp)
+	inc	r3
+	br	10$
+20$:	sec
+	mov	(sp)+,r5
+	ror	r5
+30$:	ror	r5
+	bcc	30$
+	return
+	.end

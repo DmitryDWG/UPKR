@@ -1,0 +1,109 @@
+; Soyuz-Neon, VM2 with EIS. Adapted from UPKR unpack.mac, Manwe/SandS
+; (c) October 2026, Unlicense, github.com/Manwe-SandS/UPKR
+; Call UNPACK with a valid stack. All general registers are clobbered.
+; OUTEND is one past the output buffer. See README.md for memory layout.
+; PKEND points just past the packed bytes. Workspace is in RAM.
+	.if ndf work
+work	= 130000
+	.endc
+	.globl	pkend
+wrptr	= work
+last	= work+2
+probs	= work+4
+newctx	= 1000
+offctx	= 1002
+lenctx	= 1202
+
+unpack::mov	#outend,@#wrptr
+	mov	#200,r2
+	mov	#probs,r1
+	mov	#385.,r0
+10$:	mov	r2,(r1)+
+	sob	r0,10$
+	mov	#pkend,r1
+
+next:	clr	r3
+	call	getbit
+	bcs	lit
+	mov	#newctx,r3
+	call	getbit
+	bcs	length
+newoff:	mov	#offctx,r3
+	call	getnum
+	dec	r5
+	beq	done
+	mov	r5,@#last
+length:	mov	#lenctx,r3
+	call	getnum
+	mov	@#wrptr,r3
+	mov	r3,r4
+	add	@#last,r4
+10$:	movb	-(r4),-(r3)
+	sob	r5,10$
+	mov	r3,@#wrptr
+	clr	r3
+	call	getbit
+	bcc	newoff
+lit:	adc	r3
+	bit	#400,r3
+	bne	store
+	asl	r3
+	call	getbit
+	br	lit
+store:	mov	@#wrptr,r4
+	movb	r3,-(r4)
+	mov	r4,@#wrptr
+	br	next
+done:	return
+
+; R0 = state, R1 = reverse input, R2 = bits with sentinel.
+; R3 = byte offset in probability table. Return one bit in C.
+getbit:	tst	r0
+	bmi	30$
+10$:	aslb	r2
+	bne	20$
+	movb	-(r1),r2
+	rolb	r2
+20$:	rol	r0
+	bpl	10$
+30$:	mov	probs(r3),r4
+	mov	r0,r5
+	swab	r5
+	bic	#177400,r5
+	bic	#177400,r0
+	cmp	r0,r4
+	blo	one
+	sub	r4,r0
+	negb	r4
+	mul	r5,r4
+	add	r5,r0
+	mov	probs(r3),r4
+	add	#10,r4
+	ash	#-4,r4
+	sub	r4,probs(r3)
+	clc
+	return
+one:	mul	r5,r4
+	add	r5,r0
+	mov	#410,r4
+	sub	probs(r3),r4
+	ash	#-4,r4
+	add	r4,probs(r3)
+	sec
+	return
+
+; Interleaved Elias gamma code. Return unsigned value in R5.
+getnum:	mov	#100000,-(sp)
+10$:	call	getbit
+	bcs	20$
+	add	#2,r3
+	call	getbit
+	ror	(sp)
+	add	#2,r3
+	br	10$
+20$:	ror	(sp)
+30$:	ror	(sp)
+	bcc	30$
+	mov	(sp)+,r5
+	return
+	.end
